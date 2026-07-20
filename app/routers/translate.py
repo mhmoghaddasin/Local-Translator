@@ -7,6 +7,7 @@ from fastapi.responses import StreamingResponse
 
 from app import llm_client
 from app.config import get_settings
+from app.languages import LANGUAGES
 from app.schemas import (
     BatchTranslateItemResult,
     BatchTranslateRequest,
@@ -31,6 +32,15 @@ async def list_models():
         "available_models": settings.model_map,
         "default_model": settings.default_model_key,
     }
+
+
+@router.get("/languages")
+async def list_languages():
+    """Returns the language list used to populate the UI dropdowns. The
+    `name` field is what should be sent as target_language/source_language
+    in translate requests — these are plain English names the LLM reliably
+    recognizes, not raw ISO codes."""
+    return {"languages": LANGUAGES}
 
 
 @router.post("/translate", response_model=TranslateResponse)
