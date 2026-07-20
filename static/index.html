@@ -89,11 +89,11 @@
       </div>
       <div>
         <label for="target">Target language</label>
-        <input id="target" type="text" placeholder="e.g. French, Persian, ja" value="French" />
+        <select id="target"></select>
       </div>
       <div>
         <label for="source">Source language (optional)</label>
-        <input id="source" type="text" placeholder="auto-detect" />
+        <select id="source"></select>
       </div>
     </div>
 
@@ -111,6 +111,35 @@
 
 <script>
   const $ = (id) => document.getElementById(id);
+
+  async function loadLanguages() {
+    const res = await fetch("/api/languages");
+    const data = await res.json();
+    const targetSelect = $("target");
+    const sourceSelect = $("source");
+
+    // Source is optional: first option lets the model auto-detect.
+    const autoOpt = document.createElement("option");
+    autoOpt.value = "";
+    autoOpt.textContent = "Auto-detect";
+    sourceSelect.appendChild(autoOpt);
+
+    for (const lang of data.languages) {
+      const t = document.createElement("option");
+      t.value = lang.name;
+      t.textContent = lang.name;
+      targetSelect.appendChild(t);
+
+      const s = document.createElement("option");
+      s.value = lang.name;
+      s.textContent = lang.name;
+      sourceSelect.appendChild(s);
+    }
+
+    // Sensible default target so the UI isn't blank on first load.
+    targetSelect.value = "English";
+  }
+  loadLanguages();
 
   function payload() {
     return {
