@@ -1,0 +1,186 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<title>Local LLM Translator</title>
+<style>
+  :root {
+    --bg: #0f1115;
+    --panel: #171a21;
+    --border: #2a2e38;
+    --text: #e8e9ed;
+    --muted: #8b8f9b;
+    --accent: #6ea8fe;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    padding: 2rem;
+  }
+  h1 { font-size: 1.4rem; font-weight: 600; margin-bottom: 0.25rem; }
+  .sub { color: var(--muted); font-size: 0.9rem; margin-bottom: 1.5rem; }
+  .card {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 1.5rem;
+    max-width: 780px;
+  }
+  .row { display: flex; gap: 1rem; margin-bottom: 1rem; flex-wrap: wrap; }
+  .row > div { flex: 1; min-width: 180px; }
+  label { display: block; font-size: 0.8rem; color: var(--muted); margin-bottom: 0.35rem; }
+  select, input, textarea {
+    width: 100%;
+    background: #0f1115;
+    border: 1px solid var(--border);
+    color: var(--text);
+    border-radius: 8px;
+    padding: 0.6rem 0.7rem;
+    font-size: 0.95rem;
+    font-family: inherit;
+  }
+  textarea { resize: vertical; min-height: 100px; }
+  button {
+    background: var(--accent);
+    color: #0f1115;
+    border: none;
+    border-radius: 8px;
+    padding: 0.65rem 1.2rem;
+    font-weight: 600;
+    cursor: pointer;
+    font-size: 0.9rem;
+  }
+  button:disabled { opacity: 0.5; cursor: not-allowed; }
+  button.secondary {
+    background: transparent;
+    border: 1px solid var(--border);
+    color: var(--text);
+  }
+  .actions { display: flex; gap: 0.6rem; margin-top: 0.5rem; }
+  .output {
+    margin-top: 1.5rem;
+    padding: 1rem;
+    background: #0f1115;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    min-height: 60px;
+    white-space: pre-wrap;
+    font-size: 1rem;
+  }
+  .meta { margin-top: 0.6rem; font-size: 0.8rem; color: var(--muted); }
+  .error { color: #ff6b6b; }
+</style>
+</head>
+<body>
+  <h1>Local LLM Translator</h1>
+  <div class="sub">FastAPI + LM Studio · Qwen3-8B / Qwen3.5-9B</div>
+
+  <div class="card">
+    <div class="row">
+      <div>
+        <label for="model">Model</label>
+        <select id="model">
+          <option value="qwen3-8b">qwen/qwen3-8b</option>
+          <option value="qwen3.5-9b">qwen3.5-9b</option>
+        </select>
+      </div>
+      <div>
+        <label for="target">Target language</label>
+        <input id="target" type="text" placeholder="e.g. French, Persian, ja" value="French" />
+      </div>
+      <div>
+        <label for="source">Source language (optional)</label>
+        <input id="source" type="text" placeholder="auto-detect" />
+      </div>
+    </div>
+
+    <label for="text">Text</label>
+    <textarea id="text" placeholder="Type text to translate...">Where is the nearest train station?</textarea>
+
+    <div class="actions">
+      <button id="translateBtn">Translate</button>
+      <button id="streamBtn" class="secondary">Translate (stream)</button>
+    </div>
+
+    <div class="output" id="output">Translation will appear here.</div>
+    <div class="meta" id="meta"></div>
+  </div>
+
+<script>
+  const $ = (id) => document.getElementById(id);
+
+  function payload() {
+    return {
+      text: $("text").value,
+      target_language: $("target").value,
+      source_language: $("source").value || null,
+      model: $("model").value,
+    };
+  }
+
+  function setBusy(busy) {
+    $("translateBtn").disabled = busy;
+    $("streamBtn").disabled = busy;
+  }
+
+  $("translateBtn").onclick = async () => {
+    setBusy(true);
+    $("output").textContent = "Translating...";
+    $("meta").textContent = "";
+    try {
+      const res = await fetch("/api/translate", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload()),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || "Request failed");
+      $("output").textContent = data.translated_text;
+      $("meta").textContent =
+        `Model: ${data.model_used} · Detected source: ${data.detected_source_language || "n/a"}`;
+    } catch (err) {
+      $("output").innerHTML = `<span class="error">${err.message}</span>`;
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  $("streamBtn").onclick = async () => {
+    setBusy(true);
+    $("output").textContent = "";
+    $("meta").textContent = "Streaming...";
+    try {
+      const res = await fetch("/api/translate/stream", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload()),
+      });
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = "";
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        const lines = buffer.split("\n\n");
+        buffer = lines.pop();
+        for (const line of lines) {
+          if (!line.startsWith("data: ")) continue;
+          const evt = JSON.parse(line.slice(6));
+          if (evt.delta) $("output").textContent += evt.delta;
+          if (evt.error) $("output").innerHTML += `<span class="error">${evt.error}</span>`;
+          if (evt.done) $("meta").textContent = "Done.";
+        }
+      }
+    } catch (err) {
+      $("output").innerHTML = `<span class="error">${err.message}</span>`;
+    } finally {
+      setBusy(false);
+    }
+  };
+</script>
+</body>
+</html>

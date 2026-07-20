@@ -1,0 +1,15 @@
+services:
+  translator-api:
+    build: .
+    ports:
+      - "8000:8000"
+    environment:
+      # host.docker.internal resolves to the host machine from inside the
+      # container, so LM Studio running on your host (not in Docker) is
+      # reachable. On Linux you may need extra_hosts below instead.
+      - LMSTUDIO_BASE_URL=http://host.docker.internal:1234/v1
+      - MODEL_QWEN3_8B=qwen/qwen3-8b
+      - MODEL_QWEN35_9B=qwen3.5-9b
+      - DEFAULT_MODEL_KEY=qwen3-8b
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
