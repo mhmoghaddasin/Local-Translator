@@ -36,6 +36,8 @@ class TranslateResponse(BaseModel):
     detected_source_language: str | None = None
     model_used: str
     target_language: str
+    chunked: bool = False
+    chunk_count: int = 1
 
 
 class BatchTranslateRequest(BaseModel):
@@ -60,6 +62,8 @@ class BatchTranslateItemResult(BaseModel):
     source_text: str
     translated_text: str | None = None
     detected_source_language: str | None = None
+    chunked: bool = False
+    chunk_count: int = 1
     error: str | None = None
 
 

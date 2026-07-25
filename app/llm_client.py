@@ -4,6 +4,7 @@ import re
 
 from openai import AsyncOpenAI, APIConnectionError, APIStatusError
 
+from app.chunking import TextChunk, chunk_text
 from app.config import get_settings
 
 logger = logging.getLogger("translator.llm_client")
@@ -44,7 +45,13 @@ SYSTEM_PROMPT = (
     "the source — never swap who is performing or receiving the action, and "
     "never substitute a more 'natural-sounding' phrase if it changes meaning.\n"
     "5. Output ONLY the translation and the required metadata field — no "
-    "commentary, no explanations, no disclaimers, no notes, no <think> tags.\n\n"
+    "commentary, no explanations, no disclaimers, no notes, no <think> tags.\n"
+    "6. CONTEXT BLOCKS: The user message may include a section labeled "
+    "'PREVIOUS CONTEXT (reference only, do NOT translate or repeat this)'. "
+    "This is the tail end of an earlier part of the same document, given "
+    "only so you can keep terminology, tone, and pronouns consistent with "
+    "what came before. Never include any part of it in translated_text — "
+    "translate ONLY the text explicitly marked as the text to translate.\n\n"
     "EXAMPLES:\n"
     "- Input 'اسم من چیست؟', target English -> translated_text: "
     "'What is my name?' (keep 'my', never change to 'your').\n"
@@ -108,33 +115,49 @@ def _resolve_model_id(model_key: str | None) -> str:
         raise ValueError(f"Unknown model key '{key}'. Valid keys: {valid}") from exc
 
 
-def _build_user_prompt(text: str, target_language: str, source_language: str | None) -> str:
+def _build_user_prompt(
+    text: str,
+    target_language: str,
+    source_language: str | None,
+    context_before: str | None = None,
+) -> str:
     source_clause = (
         f"Source language: {source_language}."
         if source_language
         else "Source language: detect automatically (may be mixed, or "
         "romanized/transliterated — see rules)."
     )
+    context_clause = ""
+    if context_before:
+        context_clause = (
+            f"PREVIOUS CONTEXT (reference only, do NOT translate or repeat "
+            f"this):\n---\n{context_before}\n---\n"
+        )
     return (
         f"{source_clause}\n"
         f"Target language: {target_language}.\n"
         f"Translate literally and precisely, preserving pronouns and meaning "
         f"exactly.\n"
+        f"{context_clause}"
         f"Text to translate:\n"
         f"---\n{text}\n---\n"
         f"/no_think"
     )
 
 
-async def translate_text(
+async def _translate_one_chunk(
     text: str,
     target_language: str,
-    source_language: str | None = None,
-    model_key: str | None = None,
-    temperature: float = 0.2,
+    source_language: str | None,
+    model_id: str,
+    temperature: float,
+    context_before: str | None = None,
 ) -> dict:
-    model_id = _resolve_model_id(model_key)
-    user_prompt = _build_user_prompt(text, target_language, source_language)
+    """Runs a single LLM call to translate one chunk of text (already
+    guaranteed to fit within the context window). Returns a dict with
+    translated_text and detected_source_language — no model_used/chunking
+    metadata, since callers attach that."""
+    user_prompt = _build_user_prompt(text, target_language, source_language, context_before)
 
     messages = [
         {"role": "system", "content": SYSTEM_PROMPT},
@@ -189,13 +212,74 @@ async def translate_text(
         return {
             "translated_text": raw_content.strip(),
             "detected_source_language": None,
-            "model_used": model_id,
         }
 
     raw_content = completion.choices[0].message.content or ""
-    parsed = _parse_model_output(raw_content)
-    parsed["model_used"] = model_id
-    return parsed
+    return _parse_model_output(raw_content)
+
+
+async def translate_text(
+    text: str,
+    target_language: str,
+    source_language: str | None = None,
+    model_key: str | None = None,
+    temperature: float = 0.2,
+) -> dict:
+    """Translates `text`, automatically chunking it if it's longer than
+    settings.chunk_max_characters so it stays within the local model's
+    context window. Returns translated_text, detected_source_language,
+    model_used, chunked (bool), and chunk_count."""
+    model_id = _resolve_model_id(model_key)
+
+    if len(text) <= settings.chunk_max_characters:
+        result = await _translate_one_chunk(
+            text, target_language, source_language, model_id, temperature
+        )
+        result["model_used"] = model_id
+        result["chunked"] = False
+        result["chunk_count"] = 1
+        return result
+
+    chunks: list[TextChunk] = chunk_text(
+        text,
+        max_chars=settings.chunk_max_characters,
+        overlap_chars=settings.chunk_overlap_characters,
+    )
+    logger.info(
+        "Text is %d chars (> %d threshold); splitting into %d chunks",
+        len(text), settings.chunk_max_characters, len(chunks),
+    )
+
+    translated_parts: list[str] = []
+    # Once we learn the source language (either given explicitly, or
+    # detected from the first chunk), lock it in for every later chunk so
+    # detection doesn't drift/disagree chunk-to-chunk.
+    effective_source_language = source_language
+    detected_language = source_language
+
+    for chunk in chunks:
+        chunk_result = await _translate_one_chunk(
+            chunk.text,
+            target_language,
+            effective_source_language,
+            model_id,
+            temperature,
+            context_before=chunk.context_before,
+        )
+        translated_parts.append((chunk_result.get("translated_text") or "").strip())
+        if effective_source_language is None and chunk_result.get("detected_source_language"):
+            effective_source_language = chunk_result["detected_source_language"]
+            detected_language = chunk_result["detected_source_language"]
+
+    combined_text = " ".join(part for part in translated_parts if part)
+
+    return {
+        "translated_text": combined_text,
+        "detected_source_language": detected_language,
+        "model_used": model_id,
+        "chunked": True,
+        "chunk_count": len(chunks),
+    }
 
 
 STREAM_SYSTEM_PROMPT = (
@@ -211,26 +295,26 @@ STREAM_SYSTEM_PROMPT = (
     "in the target language, carry that exact word/phrase through unchanged "
     "— never replace it with an unrelated word. Translate literally: "
     "preserve pronouns (I/you/he/she), tense, and meaning exactly as in the "
-    "source — never swap who is doing/receiving the action. Respond with "
-    "ONLY the translated text itself — no preamble, no explanations, no "
-    "quotes, no notes, no markdown fences, no <think> tags."
+    "source — never swap who is doing/receiving the action. The message may "
+    "include a 'PREVIOUS CONTEXT (reference only, do NOT translate or repeat "
+    "this)' section — use it only to stay consistent with terminology/tone "
+    "from earlier text, never output any part of it. Respond with ONLY the "
+    "translated text itself — no preamble, no explanations, no quotes, no "
+    "notes, no markdown fences, no <think> tags."
 )
 
 
-async def stream_translate_text(
+async def _stream_one_chunk(
     text: str,
     target_language: str,
-    source_language: str | None = None,
-    model_key: str | None = None,
-    temperature: float = 0.2,
+    source_language: str | None,
+    model_id: str,
+    temperature: float,
+    context_before: str | None = None,
 ):
-    """Async generator yielding translated text chunks as they arrive.
-
-    Note: streaming mode skips JSON mode (plain-text output only), since
-    structured JSON can't be meaningfully streamed token-by-token to a client.
-    """
-    model_id = _resolve_model_id(model_key)
-    user_prompt = _build_user_prompt(text, target_language, source_language)
+    """Streams the translation of a single chunk (already guaranteed to fit
+    within the context window)."""
+    user_prompt = _build_user_prompt(text, target_language, source_language, context_before)
 
     try:
         stream = await _client.chat.completions.create(
@@ -259,6 +343,57 @@ async def stream_translate_text(
         delta = chunk.choices[0].delta
         if delta and delta.content:
             yield delta.content
+
+
+async def stream_translate_text(
+    text: str,
+    target_language: str,
+    source_language: str | None = None,
+    model_key: str | None = None,
+    temperature: float = 0.2,
+):
+    """Async generator yielding translated text chunks as they arrive.
+    Automatically splits large input the same way translate_text() does,
+    streaming each piece in sequence (chunks are translated one after
+    another, not concurrently, so output order is guaranteed).
+
+    Note: streaming mode skips JSON mode (plain-text output only), since
+    structured JSON can't be meaningfully streamed token-by-token to a
+    client. This also means chunk-to-chunk source-language locking (used in
+    translate_text) isn't applied here — each chunk relies on the model's
+    own detection independently unless source_language was given explicitly.
+    """
+    model_id = _resolve_model_id(model_key)
+
+    if len(text) <= settings.chunk_max_characters:
+        async for delta in _stream_one_chunk(
+            text, target_language, source_language, model_id, temperature
+        ):
+            yield delta
+        return
+
+    chunks: list[TextChunk] = chunk_text(
+        text,
+        max_chars=settings.chunk_max_characters,
+        overlap_chars=settings.chunk_overlap_characters,
+    )
+    logger.info(
+        "Text is %d chars (> %d threshold); streaming in %d chunks",
+        len(text), settings.chunk_max_characters, len(chunks),
+    )
+
+    for i, chunk in enumerate(chunks):
+        if i > 0:
+            yield " "  # separator between consecutive chunks' output
+        async for delta in _stream_one_chunk(
+            chunk.text,
+            target_language,
+            source_language,
+            model_id,
+            temperature,
+            context_before=chunk.context_before,
+        ):
+            yield delta
 
 
 def _parse_model_output(raw_content: str) -> dict:

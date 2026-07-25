@@ -26,6 +26,16 @@ class Settings:
 
     request_timeout_seconds: float = float(os.getenv("REQUEST_TIMEOUT_SECONDS", "120"))
 
+    # Chunking for large input text. Text longer than chunk_max_characters is
+    # split into whole-sentence chunks (each up to this many characters) and
+    # translated chunk-by-chunk, since a single request could otherwise
+    # exceed the local model's context window. chunk_overlap_characters of
+    # trailing text from each chunk is carried into the next as untranslated
+    # reference context, to keep terminology/tone/pronouns consistent across
+    # chunk boundaries.
+    chunk_max_characters: int = int(os.getenv("CHUNK_MAX_CHARACTERS", "3000"))
+    chunk_overlap_characters: int = int(os.getenv("CHUNK_OVERLAP_CHARACTERS", "300"))
+
     @property
     def model_map(self) -> dict[str, str]:
         """Maps a short, API-facing key to the exact LM Studio model id."""
