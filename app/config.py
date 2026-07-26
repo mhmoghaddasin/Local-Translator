@@ -26,6 +26,28 @@ class Settings:
 
     request_timeout_seconds: float = float(os.getenv("REQUEST_TIMEOUT_SECONDS", "120"))
 
+    # Chunking for large input text. Text longer than chunk_max_characters is
+    # split into whole-sentence chunks (each up to this many characters) and
+    # translated chunk-by-chunk, since a single request could otherwise
+    # exceed the local model's context window. chunk_overlap_characters of
+    # trailing text from each chunk is carried into the next as untranslated
+    # reference context, to keep terminology/tone/pronouns consistent across
+    # chunk boundaries.
+    #
+    # NOTE ON DEFAULTS: this default is deliberately conservative. Latin
+    # scripts (English, French, ...) tokenize at roughly 3-4 characters per
+    # token, but non-Latin scripts (Persian, Arabic, Chinese, etc.) can be
+    # far less efficient on some tokenizers — as low as ~1 character per
+    # token or worse. Combined with this app's system prompt (~3000
+    # characters / ~750 tokens of fixed overhead on every request), a chunk
+    # size tuned for English can overflow a model loaded with a small
+    # context window (LM Studio's default is often 4096) once you translate
+    # Persian/Arabic/Chinese text. If you've configured a larger context
+    # length for your model in LM Studio (recommended — e.g. 8192+), you can
+    # safely raise CHUNK_MAX_CHARACTERS for fewer, faster chunks.
+    chunk_max_characters: int = int(os.getenv("CHUNK_MAX_CHARACTERS", "1200"))
+    chunk_overlap_characters: int = int(os.getenv("CHUNK_OVERLAP_CHARACTERS", "120"))
+
     @property
     def model_map(self) -> dict[str, str]:
         """Maps a short, API-facing key to the exact LM Studio model id."""

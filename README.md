@@ -146,7 +146,73 @@ batch.
   parses it defensively (stripping stray markdown fences) since small
   local models occasionally wrap JSON in code fences.
 
-## 6. Next steps (not included yet, ask if you want them)
+## 6. Large-text chunking
+
+Any request with `text` longer than `CHUNK_MAX_CHARACTERS` (default 3000,
+set in `.env`) is automatically split and translated in pieces instead of
+being sent as one oversized request that could exceed the local model's
+context window. No client-side changes are needed — this is transparent to
+callers of `/api/translate`, `/api/translate/stream`, and
+`/api/translate/batch`.
+
+**How splitting works** (`app/chunking.py`):
+- Text is split on sentence boundaries (`.`, `!`, `?`, and their Arabic/
+  Persian/CJK equivalents `؟ ۔ 。！？`), then packed greedily into chunks up
+  to `CHUNK_MAX_CHARACTERS` each — sentences are never cut in half. A
+  single run-on "sentence" longer than the limit (e.g. no punctuation at
+  all) falls back to a whitespace-safe hard split.
+- Each chunk after the first carries up to `CHUNK_OVERLAP_CHARACTERS`
+  (default 300) of trailing text from the *previous* chunk, sent to the
+  model as a `PREVIOUS CONTEXT (reference only, do NOT translate or repeat
+  this)` block. This keeps terminology, tone, and pronouns consistent
+  across chunk boundaries — **without** ever asking the model to translate
+  the same text twice.
+
+  This is a deliberate design choice over a more literal "overlapping
+  output" approach: translated text doesn't line up character-for-character
+  the way source text does, so de-duplicating translated overlap after the
+  fact is unreliable across languages. Using the overlap as untranslated
+  context sidesteps that problem entirely.
+- On the non-streaming path (`translate_text`), the source language is
+  detected once (from the first chunk, or from the user-supplied
+  `source_language`) and then locked in for every subsequent chunk, so
+  detection can't disagree between chunks of the same document.
+- On the streaming path, chunks are translated and streamed strictly in
+  order (never concurrently, so output order is guaranteed), but — since
+  streaming mode skips structured JSON output — source-language locking
+  isn't applied; each chunk detects independently unless `source_language`
+  was given explicitly in the request.
+
+**Response metadata**: `TranslateResponse` now includes `chunked: bool` and
+`chunk_count: int`, so callers can tell whether/how a translation was
+split. The browser UI at `/` shows this (e.g. "Translated in 3 chunks") in
+the meta line under the output.
+
+**Tuning & troubleshooting**: the defaults (`CHUNK_MAX_CHARACTERS=1200`,
+`CHUNK_OVERLAP_CHARACTERS=120`) are conservative on purpose — they assume a
+4096-token context window and account for non-Latin scripts (Persian,
+Arabic, Chinese, etc.) tokenizing far less efficiently than English on some
+tokenizers (observed as low as ~1 character per token, vs. ~3-4 for
+English). Combined with this app's ~3000-character system prompt, an
+English-tuned chunk size can silently overflow the model's context window
+once you translate a large non-Latin document.
+
+If you see an error mentioning **"context length"**, **`n_ctx`**, or
+**`n_keep`** (LM Studio/llama.cpp's actual error for this), it means a
+single chunk was still too large for the model's *currently configured*
+context window. Two ways to fix it, either works alone:
+1. **Raise the context length in LM Studio** — Developer tab → Local Server
+   → when loading/reloading the model, increase **Context Length** (e.g.
+   4096 → 8192 or 16384; Qwen3-8B/Qwen3.5-9B support much larger natively).
+   This lets you also raise `CHUNK_MAX_CHARACTERS` for fewer, faster chunks.
+2. **Lower `CHUNK_MAX_CHARACTERS` further** in `.env` (e.g. to 800) if you
+   can't or don't want to change LM Studio's context length.
+
+If translations feel inconsistent across paragraph boundaries in very long
+documents, raise `CHUNK_OVERLAP_CHARACTERS` instead (independent of the
+above).
+
+## 7. Next steps (not included yet, ask if you want them)
 
 - Rate limiting / auth if exposing beyond localhost.
 - MCP server wrapper instead of/alongside the REST API, if you want this

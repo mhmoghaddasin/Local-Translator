@@ -168,8 +168,9 @@
       const data = await res.json();
       if (!res.ok) throw new Error(data.detail || "Request failed");
       $("output").textContent = data.translated_text;
+      const chunkNote = data.chunked ? ` · Translated in ${data.chunk_count} chunks` : "";
       $("meta").textContent =
-        `Model: ${data.model_used} · Detected source: ${data.detected_source_language || "n/a"}`;
+        `Model: ${data.model_used} · Detected source: ${data.detected_source_language || "n/a"}${chunkNote}`;
     } catch (err) {
       $("output").innerHTML = `<span class="error">${err.message}</span>`;
     } finally {

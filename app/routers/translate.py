@@ -69,6 +69,8 @@ async def translate(request: TranslateRequest) -> TranslateResponse:
         detected_source_language=result.get("detected_source_language"),
         model_used=result["model_used"],
         target_language=request.target_language,
+        chunked=result.get("chunked", False),
+        chunk_count=result.get("chunk_count", 1),
     )
 
 
@@ -113,6 +115,8 @@ async def translate_batch(request: BatchTranslateRequest) -> BatchTranslateRespo
                     source_text=text,
                     translated_text=result["translated_text"],
                     detected_source_language=result.get("detected_source_language"),
+                    chunked=result.get("chunked", False),
+                    chunk_count=result.get("chunk_count", 1),
                 )
             except (ConnectionError, RuntimeError, ValueError) as exc:
                 logger.warning("Batch item failed: %s", exc)
