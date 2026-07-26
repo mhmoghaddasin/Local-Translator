@@ -188,10 +188,29 @@ callers of `/api/translate`, `/api/translate/stream`, and
 split. The browser UI at `/` shows this (e.g. "Translated in 3 chunks") in
 the meta line under the output.
 
-**Tuning**: if you're running a model with a smaller context window, or see
-truncated/garbled output on long inputs, lower `CHUNK_MAX_CHARACTERS` in
-`.env`. If translations feel inconsistent across paragraph boundaries in
-very long documents, raise `CHUNK_OVERLAP_CHARACTERS`.
+**Tuning & troubleshooting**: the defaults (`CHUNK_MAX_CHARACTERS=1200`,
+`CHUNK_OVERLAP_CHARACTERS=120`) are conservative on purpose — they assume a
+4096-token context window and account for non-Latin scripts (Persian,
+Arabic, Chinese, etc.) tokenizing far less efficiently than English on some
+tokenizers (observed as low as ~1 character per token, vs. ~3-4 for
+English). Combined with this app's ~3000-character system prompt, an
+English-tuned chunk size can silently overflow the model's context window
+once you translate a large non-Latin document.
+
+If you see an error mentioning **"context length"**, **`n_ctx`**, or
+**`n_keep`** (LM Studio/llama.cpp's actual error for this), it means a
+single chunk was still too large for the model's *currently configured*
+context window. Two ways to fix it, either works alone:
+1. **Raise the context length in LM Studio** — Developer tab → Local Server
+   → when loading/reloading the model, increase **Context Length** (e.g.
+   4096 → 8192 or 16384; Qwen3-8B/Qwen3.5-9B support much larger natively).
+   This lets you also raise `CHUNK_MAX_CHARACTERS` for fewer, faster chunks.
+2. **Lower `CHUNK_MAX_CHARACTERS` further** in `.env` (e.g. to 800) if you
+   can't or don't want to change LM Studio's context length.
+
+If translations feel inconsistent across paragraph boundaries in very long
+documents, raise `CHUNK_OVERLAP_CHARACTERS` instead (independent of the
+above).
 
 ## 7. Next steps (not included yet, ask if you want them)
 

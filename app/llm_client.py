@@ -145,6 +145,26 @@ def _build_user_prompt(
     )
 
 
+def _extract_error_detail(exc: APIStatusError) -> str:
+    """Pulls the actual error message LM Studio/llama.cpp sent back (e.g.
+    'context length exceeded'), instead of only the generic HTTP status
+    code, so real causes are visible instead of a generic guess."""
+    body = getattr(exc, "body", None)
+    if isinstance(body, dict):
+        detail = body.get("error") or body.get("message")
+        if detail:
+            return str(detail)
+    message = getattr(exc, "message", None)
+    if message:
+        return str(message)
+    return str(exc)
+
+
+def _is_context_overflow_error(detail: str) -> bool:
+    lowered = detail.lower()
+    return any(marker in lowered for marker in ("context length", "n_ctx", "n_keep"))
+
+
 async def _translate_one_chunk(
     text: str,
     target_language: str,
@@ -178,12 +198,26 @@ async def _translate_one_chunk(
             "Is LM Studio running with the local server started and the model loaded?"
         ) from exc
     except APIStatusError as exc:
+        detail = _extract_error_detail(exc)
+
+        if _is_context_overflow_error(detail):
+            # Retrying without response_format wouldn't help here — the
+            # prompt itself (system prompt + context + chunk text) is too
+            # long for the model's *currently configured* context window in
+            # LM Studio. Fail fast with an actionable message instead of
+            # wasting a second request that will fail the same way.
+            logger.error("Context window overflow on chunk translation: %s", detail)
+            raise RuntimeError(
+                f"This chunk was too long for the model's context window: {detail} "
+                f"Try lowering CHUNK_MAX_CHARACTERS in .env, or increase the "
+                f"context length LM Studio has configured for '{model_id}' and "
+                f"reload the model."
+            ) from exc
+
         # Some model/runtime combos in LM Studio don't support structured
         # output at all. Fall back to a plain-text request instead of
         # failing outright.
-        logger.warning(
-            "Structured output rejected (%s), retrying without response_format", exc
-        )
+        logger.warning("Structured output rejected (%s), retrying without response_format", detail)
         try:
             completion = await _client.chat.completions.create(
                 model=model_id,
@@ -203,10 +237,17 @@ async def _translate_one_chunk(
                 "Is LM Studio running with the local server started and the model loaded?"
             ) from exc2
         except APIStatusError as exc2:
-            logger.error("LM Studio returned an error: %s", exc2)
+            detail2 = _extract_error_detail(exc2)
+            logger.error("LM Studio returned an error: %s", detail2)
+            if _is_context_overflow_error(detail2):
+                raise RuntimeError(
+                    f"This chunk was too long for the model's context window: {detail2} "
+                    f"Try lowering CHUNK_MAX_CHARACTERS in .env, or increase the "
+                    f"context length LM Studio has configured for '{model_id}' and "
+                    f"reload the model."
+                ) from exc2
             raise RuntimeError(
-                f"LM Studio rejected the request (status {exc2.status_code}). "
-                f"Check that model '{model_id}' is loaded in LM Studio."
+                f"LM Studio rejected the request (status {exc2.status_code}): {detail2}"
             ) from exc2
         raw_content = completion.choices[0].message.content or ""
         return {
@@ -332,9 +373,16 @@ async def _stream_one_chunk(
             "Is LM Studio running with the local server started and the model loaded?"
         ) from exc
     except APIStatusError as exc:
+        detail = _extract_error_detail(exc)
+        if _is_context_overflow_error(detail):
+            raise RuntimeError(
+                f"This chunk was too long for the model's context window: {detail} "
+                f"Try lowering CHUNK_MAX_CHARACTERS in .env, or increase the "
+                f"context length LM Studio has configured for '{model_id}' and "
+                f"reload the model."
+            ) from exc
         raise RuntimeError(
-            f"LM Studio rejected the request (status {exc.status_code}). "
-            f"Check that model '{model_id}' is loaded in LM Studio."
+            f"LM Studio rejected the request (status {exc.status_code}): {detail}"
         ) from exc
 
     async for chunk in stream:
